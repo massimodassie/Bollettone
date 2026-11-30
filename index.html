@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>BOLLETTONE v3.1 — Scommesse Rossonere</title>
+  <title>BOLLETTONE v3.2 — Scommesse Rossonere</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -192,7 +192,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="font-black tracking-tight text-xl leading-none text-white">BOLLETTONE</h1>
-            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.1</span>
+            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.2</span>
             <span id="sync-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/5 text-gray-400 border border-white/10 shrink-0">
               <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse-soft"></span>
               Sync...
@@ -1728,18 +1728,46 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
     }
 
     // --- FUNZIONI COPERTURA AI (SOLO PARTITA RIMANENTE) ---
+    function parseLocaleNumber(val) {
+      const cleaned = String(val ?? '').replace(',', '.').replace(/[^0-9.-]/g, '');
+      const n = parseFloat(cleaned);
+      return isNaN(n) ? 0 : n;
+    }
+
     function computeHedgeMath() {
-      const potMain = parseFloat(String(state.hedgeDraft.vincitaMain || '0').replace(',', '.')) || 0;
-      const stakeMain = parseFloat(String(state.hedgeDraft.puntataMain || '5').replace(',', '.')) || 5;
-      const qHedge = parseFloat(String(state.hedgeDraft.quotaCopertura || '0').replace(',', '.')) || 0;
-      const stakeHedge = parseFloat(String(state.hedgeDraft.puntataCopertura || '0').replace(',', '.')) || 0;
+      const potMain = parseLocaleNumber(state.hedgeDraft.vincitaMain);
+      const stakeMain = parseLocaleNumber(state.hedgeDraft.puntataMain) || 5;
+      const qHedge = parseLocaleNumber(state.hedgeDraft.quotaCopertura);
+      const stakeHedge = parseLocaleNumber(state.hedgeDraft.puntataCopertura);
 
-      const balancedStake = qHedge > 1 ? Number((potMain / qHedge).toFixed(2)) : 0;
+      const balancedStake = qHedge > 1.001 ? Number((potMain / qHedge).toFixed(2)) : 0;
       const breakEvenStake = qHedge > 1.01 ? Number((stakeMain / (qHedge - 1)).toFixed(2)) : 0;
-      const netIfMainWins = Number((potMain - stakeMain - stakeHedge).toFixed(2));
-      const netIfHedgeWins = Number(((stakeHedge * qHedge) - stakeMain - stakeHedge).toFixed(2));
+      const totalAtRisk = Number((stakeMain + stakeHedge).toFixed(2));
+      const netIfMainWins = Number((potMain - totalAtRisk).toFixed(2));
+      const netIfHedgeWins = Number(((stakeHedge * qHedge) - totalAtRisk).toFixed(2));
 
-      return { balancedStake, breakEvenStake, netIfMainWins, netIfHedgeWins };
+      return { balancedStake, breakEvenStake, totalAtRisk, netIfMainWins, netIfHedgeWins };
+    }
+
+    function refreshHedgeLiveSummaryDom() {
+      const math = computeHedgeMath();
+      const balBtn = document.getElementById('hedge-bal-btn');
+      const beBtn = document.getElementById('hedge-be-btn');
+      const riskEl = document.getElementById('hedge-total-risk');
+      const netMainEl = document.getElementById('hedge-net-main');
+      const netCovEl = document.getElementById('hedge-net-cov');
+
+      if (balBtn) balBtn.textContent = `Bilanciata: ${formatEuro(math.balancedStake)}`;
+      if (beBtn) beBtn.textContent = `Recupero spesa: ${formatEuro(math.breakEvenStake)}`;
+      if (riskEl) riskEl.textContent = formatEuro(math.totalAtRisk);
+      if (netMainEl) {
+        netMainEl.textContent = `${math.netIfMainWins >= 0 ? '+' : ''}${formatEuro(math.netIfMainWins)}`;
+        netMainEl.className = math.netIfMainWins >= 0 ? 'text-[#4ADE80] font-black' : 'text-[#FF6B7D] font-black';
+      }
+      if (netCovEl) {
+        netCovEl.textContent = `${math.netIfHedgeWins >= 0 ? '+' : ''}${formatEuro(math.netIfHedgeWins)}`;
+        netCovEl.className = math.netIfHedgeWins >= 0 ? 'text-[#4ADE80] font-black' : 'text-[#FF6B7D] font-black';
+      }
     }
 
     function suggestOppositeOutcome(mercatoRaw = '') {
@@ -1761,14 +1789,18 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
 
     window.updateHedgeDraftField = function(field, val) {
       state.hedgeDraft[field] = val;
-      if (field === 'quotaCopertura' || field === 'vincitaMain' || field === 'puntataCopertura') {
-        render();
+      if (field === 'quotaCopertura' || field === 'vincitaMain' || field === 'puntataCopertura' || field === 'puntataMain') {
+        refreshHedgeLiveSummaryDom();
       }
     };
 
     window.applySuggestedHedgeStake = function(val) {
-      state.hedgeDraft.puntataCopertura = Number(val).toFixed(2);
-      render();
+      const num = Number(val);
+      if (!num || num <= 0) return;
+      state.hedgeDraft.puntataCopertura = num.toFixed(2);
+      const inp = document.getElementById('hedge-stake-input');
+      if (inp) inp.value = num.toFixed(2);
+      refreshHedgeLiveSummaryDom();
     };
 
     window.prefillHedgeFromTicket = function(ticketType) {
@@ -1786,7 +1818,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
 
       const potWin = ticketType === 'B' ? tObj.maxWin : tObj.potentialWin;
       const opp = suggestOppositeOutcome(targetPick.mercato);
-      const qDefault = parseFloat(state.hedgeDraft.quotaCopertura) || 2.00;
+      const qDefault = parseLocaleNumber(state.hedgeDraft.quotaCopertura) || 2.00;
       const bal = qDefault > 1 ? Number((potWin / qDefault).toFixed(2)) : 5.00;
 
       state.hedgeDraft = {
@@ -1870,8 +1902,8 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         const calc = computeBatchTickets(batch);
         const fallbackPot = calc.ticketA.potentialWin || 50;
 
-        const potWin = Number(parsed.vincitaPotenziale) > 0 ? Number(parsed.vincitaPotenziale) : fallbackPot;
-        const qCov = Number(parsed.quotaCoperturaStimata) >= 1.05 ? Number(parsed.quotaCoperturaStimata) : 2.00;
+        const potWin = parseLocaleNumber(parsed.vincitaPotenziale) > 0 ? parseLocaleNumber(parsed.vincitaPotenziale) : fallbackPot;
+        const qCov = parseLocaleNumber(parsed.quotaCoperturaStimata) >= 1.05 ? parseLocaleNumber(parsed.quotaCoperturaStimata) : 2.00;
         const balStake = Number((potWin / qCov).toFixed(2));
 
         state.hedgeDraft = {
@@ -1902,8 +1934,8 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
 
       const partita = String(state.hedgeDraft.partita || '').trim();
       const esitoCopertura = String(state.hedgeDraft.esitoCopertura || '').trim();
-      const quota = parseFloat(String(state.hedgeDraft.quotaCopertura || '0').replace(',', '.'));
-      const stake = parseFloat(String(state.hedgeDraft.puntataCopertura || '0').replace(',', '.'));
+      const quota = parseLocaleNumber(state.hedgeDraft.quotaCopertura);
+      const stake = parseLocaleNumber(state.hedgeDraft.puntataCopertura);
 
       if (!partita || !esitoCopertura || isNaN(quota) || quota < 1.01 || isNaN(stake) || stake <= 0) {
         showToast("Compila partita, esito copertura, quota e puntata valida.", "error");
@@ -1922,6 +1954,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         potentialWin: Number((stake * quota).toFixed(2)),
         status: 'pending',
         cashCharged: false,
+        winCredited: false,
         receipts: [],
         createdAt: Date.now()
       });
@@ -1961,10 +1994,10 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       if (!hdg) return;
 
       const prevStatus = hdg.status;
-      hdg.status = hdg.status === newStatus ? 'pending' : newStatus;
+      const nextStatus = hdg.status === newStatus ? 'pending' : newStatus;
+      const winAmt = Number((Number(hdg.stake) * Number(hdg.quota)).toFixed(2));
 
-      if (hdg.status === 'won' && prevStatus !== 'won' && !hdg.winCredited) {
-        const winAmt = Number((Number(hdg.stake) * Number(hdg.quota)).toFixed(2));
+      if (nextStatus === 'won' && prevStatus !== 'won' && !hdg.winCredited) {
         const ok = await addTransactionToCloud({
           type: 'win',
           amount: winAmt,
@@ -1972,12 +2005,23 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
           date: new Date().toLocaleDateString('it-IT'),
           createdAt: Date.now()
         });
-        if (ok) {
-          hdg.winCredited = true;
-          showToast(`Copertura presa! Accreditati +${formatEuro(winAmt)} in Cassa.`, "success");
-        }
+        if (!ok) return;
+        hdg.winCredited = true;
+        showToast(`Copertura presa! Accreditati +${formatEuro(winAmt)} in Cassa.`, "success");
+      } else if (nextStatus !== 'won' && prevStatus === 'won' && hdg.winCredited) {
+        const ok = await addTransactionToCloud({
+          type: 'adjustment',
+          amount: -winAmt,
+          note: `Storno vincita copertura ${hdg.partita}`,
+          date: new Date().toLocaleDateString('it-IT'),
+          createdAt: Date.now()
+        });
+        if (!ok) return;
+        hdg.winCredited = false;
+        showToast(`Stornata vincita copertura di ${formatEuro(winAmt)} in Cassa.`, "warning");
       }
 
+      hdg.status = nextStatus;
       await saveCurrentWeekToCloud(true);
       render();
     };
@@ -1986,6 +2030,30 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       if (!isAdmin()) return;
       const batch = getActiveSchedineBatch();
       if (!batch || batch.isDraft) return;
+      const hdg = (batch.hedges || []).find(h => h.id === hedgeId);
+      if (!hdg) return;
+
+      if (hdg.winCredited) {
+        const winAmt = Number((Number(hdg.stake) * Number(hdg.quota)).toFixed(2));
+        await addTransactionToCloud({
+          type: 'adjustment',
+          amount: -winAmt,
+          note: `Storno vincita copertura eliminata (${hdg.partita})`,
+          date: new Date().toLocaleDateString('it-IT'),
+          createdAt: Date.now()
+        });
+      }
+
+      if (hdg.cashCharged) {
+        await addTransactionToCloud({
+          type: 'adjustment',
+          amount: Number(Number(hdg.stake).toFixed(2)),
+          note: `Rimborso puntata copertura eliminata (${hdg.partita})`,
+          date: new Date().toLocaleDateString('it-IT'),
+          createdAt: Date.now() + 1
+        });
+      }
+
       batch.hedges = (batch.hedges || []).filter(h => h.id !== hedgeId);
       await saveCurrentWeekToCloud(true);
       render();
@@ -2353,7 +2421,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       state.form[field] = value;
       if (field === 'quota') {
         const warnEl = document.getElementById('quota-warning');
-        const q = parseFloat(String(value).replace(',', '.'));
+        const q = parseLocaleNumber(value);
         if (warnEl) {
           const minQ = Number(state.settings.minQuota) || 1.40;
           if (!isNaN(q) && q > 0 && q < minQ) warnEl.classList.remove('hidden');
@@ -2390,7 +2458,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const m = state.aiPreviewMatches?.[index];
       if (!m) return;
       const minQ = Number(state.settings.minQuota) || 1.40;
-      const quota = parseFloat(String(m.quota).replace(',', '.'));
+      const quota = parseLocaleNumber(m.quota);
       if (isNaN(quota) || quota < minQ) {
         showToast(`Quota ${m.quota} inferiore al minimo consentito (${minQ.toFixed(2)})!`, "error");
         return;
@@ -2433,7 +2501,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const partita = state.form.partita.trim();
       const esito = state.form.esito.trim();
       const mercato = state.form.mercato === 'ALTRO' ? esito : `${state.form.mercato}: ${esito}`;
-      const quota = parseFloat(String(state.form.quota).replace(',', '.'));
+      const quota = parseLocaleNumber(state.form.quota);
       const dataOra = state.form.dataOra.trim();
 
       if (!partita || !esito) {
@@ -2523,7 +2591,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const pk = (state.currentWeek.picks || []).find(p => p.id === pickId);
       if (!pk) return;
 
-      const parsed = parseFloat(String(rawVal).replace(',', '.'));
+      const parsed = parseLocaleNumber(rawVal);
       const minQ = Number(state.settings.minQuota) || 1.40;
       if (isNaN(parsed) || parsed < minQ) {
         showToast(`Quota non valida: il minimo consentito è ${minQ.toFixed(2)}.`, "error");
@@ -2724,7 +2792,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const pk = (batch.picks || []).find(p => p.id === pickId);
       if (!pk) return;
 
-      const parsed = parseFloat(String(rawVal).replace(',', '.'));
+      const parsed = parseLocaleNumber(rawVal);
       if (isNaN(parsed) || parsed < 1.01) {
         showToast("Inserisci una quota definitiva valida (min. 1.01).", "error");
         render();
@@ -2802,7 +2870,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
 
       const newPartita = String(document.getElementById('edit-played-partita')?.value || '').trim();
       const newMercato = String(document.getElementById('edit-played-mercato')?.value || '').trim();
-      const newQuota = parseFloat(String(document.getElementById('edit-played-quota')?.value || '').replace(',', '.'));
+      const newQuota = parseLocaleNumber(document.getElementById('edit-played-quota')?.value);
       const newDataOra = String(document.getElementById('edit-played-dataora')?.value || '').trim();
 
       if (!newPartita || !newMercato || isNaN(newQuota) || newQuota < 1.01) {
@@ -2986,7 +3054,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const batch = (state.currentWeek.playedBatches || []).find(b => b.id === batchId);
       if (!batch) return;
 
-      const rawVal = parseFloat(String(document.getElementById('batch-cash-cost-input')?.value || '0').replace(',', '.'));
+      const rawVal = parseLocaleNumber(document.getElementById('batch-cash-cost-input')?.value);
       if (isNaN(rawVal) || rawVal <= 0) {
         showToast("Inserisci un importo valido maggiore di 0.", "error");
         return;
@@ -3264,7 +3332,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const calc = computeBatchTickets(batch);
       const cleanLabel = stripDemoText(batch.label);
       const lines = [];
-      lines.push(`⚽ *BOLLETTONE v3.1 — ${cleanLabel}*`);
+      lines.push(`⚽ *BOLLETTONE v3.2 — ${cleanLabel}*`);
       lines.push('');
       lines.push(`🎫 *SCHEDINA A (Secca 5,00 €)*`);
       lines.push(`Quota: *${calc.ticketA.quotaTot.toFixed(2)}*${calc.ticketA.applyBonus ? ' (+3% Bonus)' : ''} | Vincita: *${formatEuro(calc.ticketA.potentialWin)}*`);
@@ -3378,7 +3446,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const batch = (state.currentWeek.playedBatches || []).find(b => b.id === batchId);
       if (!batch) return;
 
-      const winVal = parseFloat(String(document.getElementById('single-ticket-win-input')?.value || '0').replace(',', '.'));
+      const winVal = parseLocaleNumber(document.getElementById('single-ticket-win-input')?.value);
       const winAmt = isNaN(winVal) ? 0 : Math.max(0, Number(winVal.toFixed(2)));
       const now = Date.now();
       const dateStr = new Date().toLocaleDateString('it-IT');
@@ -3505,7 +3573,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
     window.submitSetBalance = async function(e) {
       e.preventDefault();
       if (!isAdmin()) return;
-      const targetVal = parseFloat(String(document.getElementById('set-balance-target')?.value || '').replace(',', '.'));
+      const targetVal = parseLocaleNumber(document.getElementById('set-balance-target')?.value);
       if (isNaN(targetVal)) {
         showToast("Inserisci un importo valido per il nuovo saldo.", "error");
         return;
@@ -3607,7 +3675,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
     window.submitCashMovement = async function(e, mode) {
       e.preventDefault();
       if (!isAdmin()) return;
-      const rawAmt = parseFloat(document.getElementById('cash-amount').value);
+      const rawAmt = parseLocaleNumber(document.getElementById('cash-amount').value);
       if (isNaN(rawAmt) || rawAmt <= 0) {
         showToast("Inserisci un importo valido.", "error");
         return;
@@ -3688,7 +3756,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         <div class="p-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <h3 class="font-bold text-base text-white">Impostazioni Bollettone</h3>
-            <p class="text-xs text-gray-400">Release v3.1 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
+            <p class="text-xs text-gray-400">Release v3.2 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
           </div>
           <button onclick="closeModal()" class="p-2 rounded-xl bg-white/5 text-gray-400 hover:text-white">✕</button>
         </div>
@@ -3788,7 +3856,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
 
       const minQuotaInput = document.getElementById('cfg-min-quota');
       if (minQuotaInput) {
-        const parsedMinQ = parseFloat(String(minQuotaInput.value).replace(',', '.'));
+        const parsedMinQ = parseLocaleNumber(minQuotaInput.value);
         state.settings.minQuota = (!isNaN(parsedMinQ) && parsedMinQ >= 1.01) ? parsedMinQ : 1.40;
       }
 
@@ -3947,7 +4015,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       }).join('');
 
       const activeMarketObj = MARKETS.find(m => m.key === state.form.mercato) || MARKETS[0];
-      const qVal = parseFloat(String(state.form.quota).replace(',', '.'));
+      const qVal = parseLocaleNumber(state.form.quota);
       const minQ = Number(state.settings.minQuota) || 1.40;
       const showQuotaWarn = !isNaN(qVal) && qVal > 0 && qVal < minQ;
 
@@ -4352,36 +4420,36 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
             </div>
           </div>
 
-          <div class="p-3 rounded-2xl bg-[#121212] border border-white/10 space-y-2">
+          <div class="p-3 rounded-2xl bg-[#121212] border border-white/10 space-y-2.5">
             <div class="flex items-center justify-between gap-2 flex-wrap">
               <span class="text-xs font-bold text-white">Puntata di copertura da giocare (€):</span>
               <div class="flex items-center gap-1.5 flex-wrap">
-                ${math.balancedStake > 0 ? `
-                  <button type="button" onclick="applySuggestedHedgeStake(${math.balancedStake})"
-                    class="px-2.5 py-1 rounded-lg bg-[#22C55E]/20 text-[#4ADE80] text-xs font-extrabold">
-                    Bilanciata: ${formatEuro(math.balancedStake)}
-                  </button>
-                ` : ''}
-                ${math.breakEvenStake > 0 ? `
-                  <button type="button" onclick="applySuggestedHedgeStake(${math.breakEvenStake})"
-                    class="px-2.5 py-1 rounded-lg bg-amber-400/20 text-amber-300 text-xs font-extrabold">
-                    Recupero spesa: ${formatEuro(math.breakEvenStake)}
-                  </button>
-                ` : ''}
+                <button type="button" id="hedge-bal-btn" onclick="applySuggestedHedgeStake(computeHedgeMath().balancedStake)"
+                  class="px-2.5 py-1 rounded-lg bg-[#22C55E]/20 text-[#4ADE80] text-xs font-extrabold">
+                  Bilanciata: ${formatEuro(math.balancedStake)}
+                </button>
+                <button type="button" id="hedge-be-btn" onclick="applySuggestedHedgeStake(computeHedgeMath().breakEvenStake)"
+                  class="px-2.5 py-1 rounded-lg bg-amber-400/20 text-amber-300 text-xs font-extrabold">
+                  Recupero spesa: ${formatEuro(math.breakEvenStake)}
+                </button>
               </div>
             </div>
 
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
-              <input type="number" step="0.50" min="0.50" placeholder="Importo copertura €" value="${escapeHtml(state.hedgeDraft.puntataCopertura)}"
+            <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
+              <input id="hedge-stake-input" type="number" step="0.50" min="0.50" placeholder="Importo copertura €" value="${escapeHtml(state.hedgeDraft.puntataCopertura)}"
                 oninput="updateHedgeDraftField('puntataCopertura', this.value)"
                 class="px-3 py-2 rounded-xl bg-[#1C1517] border border-[#C8102E]/40 text-white text-sm font-black focus:outline-none focus:border-[#C8102E]" />
               <div class="px-3 py-2 rounded-xl bg-[#1C1517] text-xs">
-                <span class="text-gray-400">Netto se vince main:</span>
-                <strong class="${math.netIfMainWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'}">${math.netIfMainWins >= 0 ? '+' : ''}${formatEuro(math.netIfMainWins)}</strong>
+                <div class="text-gray-400">Rischio totale</div>
+                <strong id="hedge-total-risk" class="text-white font-black">${formatEuro(math.totalAtRisk)}</strong>
               </div>
               <div class="px-3 py-2 rounded-xl bg-[#1C1517] text-xs">
-                <span class="text-gray-400">Netto se vince copertura:</span>
-                <strong class="${math.netIfHedgeWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'}">${math.netIfHedgeWins >= 0 ? '+' : ''}${formatEuro(math.netIfHedgeWins)}</strong>
+                <div class="text-gray-400">Netto se vince main</div>
+                <strong id="hedge-net-main" class="${math.netIfMainWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'} font-black">${math.netIfMainWins >= 0 ? '+' : ''}${formatEuro(math.netIfMainWins)}</strong>
+              </div>
+              <div class="px-3 py-2 rounded-xl bg-[#1C1517] text-xs">
+                <div class="text-gray-400">Netto se vince copertura</div>
+                <strong id="hedge-net-cov" class="${math.netIfHedgeWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'} font-black">${math.netIfHedgeWins >= 0 ? '+' : ''}${formatEuro(math.netIfHedgeWins)}</strong>
               </div>
             </div>
 
