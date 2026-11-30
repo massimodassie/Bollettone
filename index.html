@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>BOLLETTONE v3.0 — Scommesse Rossonere</title>
+  <title>BOLLETTONE v3.1 — Scommesse Rossonere</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -192,7 +192,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="font-black tracking-tight text-xl leading-none text-white">BOLLETTONE</h1>
-            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.0</span>
+            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.1</span>
             <span id="sync-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/5 text-gray-400 border border-white/10 shrink-0">
               <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse-soft"></span>
               Sync...
@@ -408,11 +408,23 @@
       cloudConnected: false,
       loadingAI: false,
       loadingResultAI: null,
+      loadingHedgeAI: false,
       uploadingReceipts: false,
       checkingReceiptId: null,
       checkingTicketKey: null,
       aiPreviewMatches: null,
       aiResultPreview: null,
+      hedgeDraft: {
+        ticketType: 'A',
+        partita: '',
+        pronosticoOriginale: '',
+        esitoCopertura: '',
+        quotaCopertura: '2.00',
+        vincitaMain: '',
+        puntataMain: '5.00',
+        puntataCopertura: '',
+        notaStrategia: ''
+      },
       selectedPlayerId: getSavedPlayerPref() || 'p1',
       selectedBatchId: null,
       expandedHistoryIds: {},
@@ -513,6 +525,7 @@
           checkedA: {},
           checkedB: {},
           receipts: [],
+          hedges: [],
           receiptCheckReportA: null,
           receiptCheckReportB: null,
           cashChargedAmount: null,
@@ -537,6 +550,7 @@
         checkedA: {},
         checkedB: {},
         receipts: [],
+        hedges: [],
         receiptCheckReportA: null,
         receiptCheckReportB: null,
         cashChargedAmount: null,
@@ -851,6 +865,7 @@
             checkedA: data.activePlay.checkedA || {},
             checkedB: data.activePlay.checkedB || {},
             receipts: data.activePlay.receipts || [],
+            hedges: data.activePlay.hedges || [],
             receiptCheckReportA: data.activePlay.receiptCheckReportA || data.activePlay.receiptCheckReport || null,
             receiptCheckReportB: data.activePlay.receiptCheckReportB || null,
             cashChargedAmount: typeof data.activePlay.cashChargedAmount === 'number' ? data.activePlay.cashChargedAmount : null,
@@ -866,6 +881,7 @@
         picks: Array.isArray(data.picks) ? data.picks : [],
         playedBatches: batches.map(b => ({
           ...b,
+          hedges: Array.isArray(b.hedges) ? b.hedges : [],
           receiptCheckReportA: b.receiptCheckReportA || null,
           receiptCheckReportB: b.receiptCheckReportB || null
         }))
@@ -1711,6 +1727,322 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       }
     }
 
+    // --- FUNZIONI COPERTURA AI (SOLO PARTITA RIMANENTE) ---
+    function computeHedgeMath() {
+      const potMain = parseFloat(String(state.hedgeDraft.vincitaMain || '0').replace(',', '.')) || 0;
+      const stakeMain = parseFloat(String(state.hedgeDraft.puntataMain || '5').replace(',', '.')) || 5;
+      const qHedge = parseFloat(String(state.hedgeDraft.quotaCopertura || '0').replace(',', '.')) || 0;
+      const stakeHedge = parseFloat(String(state.hedgeDraft.puntataCopertura || '0').replace(',', '.')) || 0;
+
+      const balancedStake = qHedge > 1 ? Number((potMain / qHedge).toFixed(2)) : 0;
+      const breakEvenStake = qHedge > 1.01 ? Number((stakeMain / (qHedge - 1)).toFixed(2)) : 0;
+      const netIfMainWins = Number((potMain - stakeMain - stakeHedge).toFixed(2));
+      const netIfHedgeWins = Number(((stakeHedge * qHedge) - stakeMain - stakeHedge).toFixed(2));
+
+      return { balancedStake, breakEvenStake, netIfMainWins, netIfHedgeWins };
+    }
+
+    function suggestOppositeOutcome(mercatoRaw = '') {
+      const u = String(mercatoRaw || '').toUpperCase();
+      if (u.includes('GOAL + OVER')) return 'NOGOAL + UNDER 2.5 (oppure UNDER 2.5)';
+      if (u.includes('NOGOAL + UNDER')) return 'GOAL + OVER 2.5 (oppure OVER 2.5)';
+      if (u.includes('OVER 2.5')) return 'UNDER 2.5';
+      if (u.includes('UNDER 2.5')) return 'OVER 2.5';
+      if (u.includes('OVER 1.5')) return 'UNDER 1.5';
+      if (u.includes('UNDER 1.5')) return 'OVER 1.5';
+      if (u.includes('NOGOAL')) return 'GOAL';
+      if (u.includes('GOAL')) return 'NOGOAL';
+      if (/\b1\b/.test(u) && !u.includes('1X') && !u.includes('12')) return 'X2 (Doppia Chance)';
+      if (/\b2\b/.test(u) && !u.includes('X2') && !u.includes('12')) return '1X (Doppia Chance)';
+      if (u.includes('1X')) return '2';
+      if (u.includes('X2')) return '1';
+      return 'Esito opposto alla giocata';
+    }
+
+    window.updateHedgeDraftField = function(field, val) {
+      state.hedgeDraft[field] = val;
+      if (field === 'quotaCopertura' || field === 'vincitaMain' || field === 'puntataCopertura') {
+        render();
+      }
+    };
+
+    window.applySuggestedHedgeStake = function(val) {
+      state.hedgeDraft.puntataCopertura = Number(val).toFixed(2);
+      render();
+    };
+
+    window.prefillHedgeFromTicket = function(ticketType) {
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+      const calc = computeBatchTickets(batch);
+      const tObj = ticketType === 'B' ? calc.ticketB : calc.ticketA;
+      const pendingList = (tObj.picks || []).filter(p => p.status === 'pending');
+      const targetPick = pendingList[0] || (tObj.picks || [])[tObj.picks.length - 1];
+
+      if (!targetPick) {
+        showToast(`Nessuna partita trovata in Schedina ${ticketType}.`, "warning");
+        return;
+      }
+
+      const potWin = ticketType === 'B' ? tObj.maxWin : tObj.potentialWin;
+      const opp = suggestOppositeOutcome(targetPick.mercato);
+      const qDefault = parseFloat(state.hedgeDraft.quotaCopertura) || 2.00;
+      const bal = qDefault > 1 ? Number((potWin / qDefault).toFixed(2)) : 5.00;
+
+      state.hedgeDraft = {
+        ticketType,
+        partita: targetPick.partita,
+        pronosticoOriginale: targetPick.mercato,
+        esitoCopertura: opp,
+        quotaCopertura: qDefault.toFixed(2),
+        vincitaMain: Number(potWin).toFixed(2),
+        puntataMain: '5.00',
+        puntataCopertura: bal.toFixed(2),
+        notaStrategia: pendingList.length === 1
+          ? `Ultima partita rimasta in Schedina ${ticketType}: coprendo con "${opp}" puoi bloccare un utile certo.`
+          : `Partita selezionata da Schedina ${ticketType}. Inserisci la quota Sisal dell'esito opposto per calcolare la puntata esatta.`
+      };
+      render();
+      showToast(`Dati caricati da Schedina ${ticketType}!`, "info");
+    };
+
+    window.triggerHedgeScreenshotUpload = function() {
+      if (!isAdmin()) {
+        showToast("Solo l'Admin può usare la Copertura AI.", "warning");
+        return;
+      }
+      const inp = document.getElementById('hedge-screen-input');
+      if (inp) inp.click();
+    };
+
+    window.handleHedgeScreenshotChange = async function(e) {
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+      state.loadingHedgeAI = true;
+      render();
+
+      try {
+        const compressedDataUrl = await compressReceiptImage(file, 1400, 0.85);
+        const base64Data = compressedDataUrl.includes(',') ? compressedDataUrl.split(',')[1] : compressedDataUrl;
+
+        const prompt = `Sei un esperto di strategie di copertura (hedging) per scommesse Sisal.
+Analizza questo screenshot provvisorio di una schedina in corso (dove alcune partite hanno già spunta verde/presa e una sola partita deve ancora essere giocata):
+- partitaRimanente: nome esatto "Squadra Casa - Squadra Ospite" dell'unica partita ancora da giocare
+- pronosticoOriginale: mercato e scelta giocata su quella partita
+- esitoCopertura: l'esito opposto/complementare migliore per coprire quella singola partita (es. se originale è GOAL + OVER 2.5 -> NOGOAL + UNDER 2.5 oppure UNDER 2.5; se 1 -> X2)
+- quotaCoperturaStimata: stima realistica della quota per l'esito di copertura (numero decimale con punto, es. 2.10)
+- vincitaPotenziale: vincita potenziale della schedina principale letta dallo screen (numero, se non visibile 0)
+- strategia: breve spiegazione pratica in 1 frase
+Restituisci esclusivamente JSON valido conforme allo schema.`;
+
+        const payload = {
+          contents: [{
+            role: "user",
+            parts: [
+              { text: prompt },
+              { inlineData: { mimeType: 'image/jpeg', data: base64Data } }
+            ]
+          }],
+          generationConfig: {
+            responseMimeType: "application/json",
+            responseSchema: {
+              type: "OBJECT",
+              properties: {
+                partitaRimanente: { type: "STRING" },
+                pronosticoOriginale: { type: "STRING" },
+                esitoCopertura: { type: "STRING" },
+                quotaCoperturaStimata: { type: "NUMBER" },
+                vincitaPotenziale: { type: "NUMBER" },
+                strategia: { type: "STRING" }
+              },
+              required: ["partitaRimanente", "esitoCopertura"]
+            }
+          }
+        };
+
+        const result = await callGeminiWithFallback(payload);
+        const text = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (!text) throw new Error("Risposta vuota dall'AI");
+
+        const parsed = JSON.parse(text);
+        const batch = getActiveSchedineBatch();
+        const calc = computeBatchTickets(batch);
+        const fallbackPot = calc.ticketA.potentialWin || 50;
+
+        const potWin = Number(parsed.vincitaPotenziale) > 0 ? Number(parsed.vincitaPotenziale) : fallbackPot;
+        const qCov = Number(parsed.quotaCoperturaStimata) >= 1.05 ? Number(parsed.quotaCoperturaStimata) : 2.00;
+        const balStake = Number((potWin / qCov).toFixed(2));
+
+        state.hedgeDraft = {
+          ticketType: 'A',
+          partita: parsed.partitaRimanente || '',
+          pronosticoOriginale: parsed.pronosticoOriginale || '',
+          esitoCopertura: parsed.esitoCopertura || '',
+          quotaCopertura: qCov.toFixed(2),
+          vincitaMain: potWin.toFixed(2),
+          puntataMain: '5.00',
+          puntataCopertura: balStake.toFixed(2),
+          notaStrategia: parsed.strategia || ''
+        };
+        showToast("Strategia di copertura elaborata dall'AI!", "success");
+      } catch (err) {
+        console.error("Errore analisi copertura AI:", err);
+        showToast(`Errore Copertura AI: ${err.message || "impossibile analizzare lo screenshot."}`, "error");
+      } finally {
+        state.loadingHedgeAI = false;
+        render();
+      }
+    };
+
+    window.saveHedgeStrategyToBatch = async function() {
+      if (!isAdmin()) return;
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+
+      const partita = String(state.hedgeDraft.partita || '').trim();
+      const esitoCopertura = String(state.hedgeDraft.esitoCopertura || '').trim();
+      const quota = parseFloat(String(state.hedgeDraft.quotaCopertura || '0').replace(',', '.'));
+      const stake = parseFloat(String(state.hedgeDraft.puntataCopertura || '0').replace(',', '.'));
+
+      if (!partita || !esitoCopertura || isNaN(quota) || quota < 1.01 || isNaN(stake) || stake <= 0) {
+        showToast("Compila partita, esito copertura, quota e puntata valida.", "error");
+        return;
+      }
+
+      if (!Array.isArray(batch.hedges)) batch.hedges = [];
+      batch.hedges.push({
+        id: 'hdg_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5),
+        ticketType: state.hedgeDraft.ticketType || 'A',
+        partita,
+        pronosticoOriginale: String(state.hedgeDraft.pronosticoOriginale || '').trim(),
+        esitoCopertura,
+        quota: Number(quota.toFixed(2)),
+        stake: Number(stake.toFixed(2)),
+        potentialWin: Number((stake * quota).toFixed(2)),
+        status: 'pending',
+        cashCharged: false,
+        receipts: [],
+        createdAt: Date.now()
+      });
+
+      await saveCurrentWeekToCloud(true);
+      render();
+      showToast("Giocata di copertura registrata!", "success");
+    };
+
+    window.chargeHedgeStakeToCash = async function(hedgeId) {
+      if (!isAdmin()) return;
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+      const hdg = (batch.hedges || []).find(h => h.id === hedgeId);
+      if (!hdg || hdg.cashCharged) return;
+
+      const ok = await addTransactionToCloud({
+        type: 'bet',
+        amount: -Number(Number(hdg.stake).toFixed(2)),
+        note: `Copertura ${hdg.partita} (${hdg.esitoCopertura})`,
+        date: new Date().toLocaleDateString('it-IT'),
+        createdAt: Date.now()
+      });
+      if (!ok) return;
+
+      hdg.cashCharged = true;
+      await saveCurrentWeekToCloud(true);
+      render();
+      showToast(`Scalati ${formatEuro(hdg.stake)} dalla Cassa per la copertura!`, "success");
+    };
+
+    window.setHedgeStatus = async function(hedgeId, newStatus) {
+      if (!isAdmin()) return;
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+      const hdg = (batch.hedges || []).find(h => h.id === hedgeId);
+      if (!hdg) return;
+
+      const prevStatus = hdg.status;
+      hdg.status = hdg.status === newStatus ? 'pending' : newStatus;
+
+      if (hdg.status === 'won' && prevStatus !== 'won' && !hdg.winCredited) {
+        const winAmt = Number((Number(hdg.stake) * Number(hdg.quota)).toFixed(2));
+        const ok = await addTransactionToCloud({
+          type: 'win',
+          amount: winAmt,
+          note: `Vincita Copertura ${hdg.partita} (${hdg.esitoCopertura})`,
+          date: new Date().toLocaleDateString('it-IT'),
+          createdAt: Date.now()
+        });
+        if (ok) {
+          hdg.winCredited = true;
+          showToast(`Copertura presa! Accreditati +${formatEuro(winAmt)} in Cassa.`, "success");
+        }
+      }
+
+      await saveCurrentWeekToCloud(true);
+      render();
+    };
+
+    window.deleteHedgeFromBatch = async function(hedgeId) {
+      if (!isAdmin()) return;
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+      batch.hedges = (batch.hedges || []).filter(h => h.id !== hedgeId);
+      await saveCurrentWeekToCloud(true);
+      render();
+      showToast("Copertura rimossa.", "info");
+    };
+
+    window.triggerHedgeReceiptUpload = function(hedgeId) {
+      if (!isAdmin()) return;
+      const inp = document.getElementById(`hedge-receipt-input-${hedgeId}`);
+      if (inp) inp.click();
+    };
+
+    window.handleHedgeReceiptUpload = async function(e, hedgeId) {
+      if (!isAdmin()) return;
+      const file = e.target.files?.[0];
+      e.target.value = '';
+      if (!file) return;
+
+      const batch = getActiveSchedineBatch();
+      if (!batch || batch.isDraft) return;
+      const hdg = (batch.hedges || []).find(h => h.id === hedgeId);
+      if (!hdg) return;
+
+      try {
+        const compressedDataUrl = await compressReceiptImage(file, 900, 0.68);
+        const receiptId = 'hrc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+        const path = `artifacts/${appId}/receipts/${receiptId}.jpg`;
+
+        let downloadUrl = '';
+        if (storage && state.user) {
+          try {
+            const sRef = storageRef(storage, path);
+            await uploadString(sRef, compressedDataUrl, 'data_url');
+            downloadUrl = await getDownloadURL(sRef);
+          } catch (_) {
+            downloadUrl = '';
+          }
+        }
+
+        if (!Array.isArray(hdg.receipts)) hdg.receipts = [];
+        hdg.receipts.push({
+          id: receiptId,
+          name: file.name || 'Cedolino Copertura',
+          url: downloadUrl || '',
+          dataUrl: downloadUrl ? '' : compressedDataUrl,
+          addedAt: Date.now()
+        });
+
+        await saveCurrentWeekToCloud(true);
+        render();
+        showToast("Cedolino di copertura caricato!", "success");
+      } catch (err) {
+        console.error("Errore caricamento cedolino copertura:", err);
+        showToast("Errore caricamento cedolino copertura.", "error");
+      }
+    };
+
     async function fetchWithBackoff(url, options, maxRetries = 2) {
       let delay = 800;
       for (let i = 0; i < maxRetries; i++) {
@@ -2240,6 +2572,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         checkedA: {},
         checkedB: {},
         receipts: [],
+        hedges: [],
         receiptCheckReportA: null,
         receiptCheckReportB: null,
         cashChargedAmount: null,
@@ -2931,7 +3264,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const calc = computeBatchTickets(batch);
       const cleanLabel = stripDemoText(batch.label);
       const lines = [];
-      lines.push(`⚽ *BOLLETTONE v3.0 — ${cleanLabel}*`);
+      lines.push(`⚽ *BOLLETTONE v3.1 — ${cleanLabel}*`);
       lines.push('');
       lines.push(`🎫 *SCHEDINA A (Secca 5,00 €)*`);
       lines.push(`Quota: *${calc.ticketA.quotaTot.toFixed(2)}*${calc.ticketA.applyBonus ? ' (+3% Bonus)' : ''} | Vincita: *${formatEuro(calc.ticketA.potentialWin)}*`);
@@ -3355,7 +3688,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         <div class="p-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <h3 class="font-bold text-base text-white">Impostazioni Bollettone</h3>
-            <p class="text-xs text-gray-400">Release v3.0 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
+            <p class="text-xs text-gray-400">Release v3.1 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
           </div>
           <button onclick="closeModal()" class="p-2 rounded-xl bg-white/5 text-gray-400 hover:text-white">✕</button>
         </div>
@@ -3890,6 +4223,181 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       `;
     }
 
+    function renderHedgeSectionHtml(currentBatch) {
+      if (!isAdmin() || !currentBatch || currentBatch.isDraft) return '';
+      const hedges = Array.isArray(currentBatch.hedges) ? currentBatch.hedges : [];
+      const math = computeHedgeMath();
+
+      const savedHedgesHtml = hedges.length === 0
+        ? ''
+        : `
+          <div class="space-y-2.5 pt-2 border-t border-white/10">
+            <div class="text-xs font-extrabold uppercase tracking-wider text-[#FF8A98]">Giocate di Copertura Registrate (${hedges.length})</div>
+            ${hedges.map(hdg => {
+              const hReceipts = Array.isArray(hdg.receipts) ? hdg.receipts : [];
+              const potWin = Number(hdg.potentialWin) || Number((Number(hdg.stake || 0) * Number(hdg.quota || 0)).toFixed(2));
+              return `
+                <div class="p-3.5 rounded-2xl bg-[#121212] border border-white/10 space-y-2.5">
+                  <div class="flex items-start justify-between gap-2 flex-wrap">
+                    <div class="min-w-0">
+                      <div class="flex items-center gap-2 flex-wrap">
+                        <span class="px-2 py-0.5 rounded bg-[#C8102E]/25 text-[#FF8A98] text-xs font-black">Schedina ${escapeHtml(hdg.ticketType || 'A')}</span>
+                        <span class="font-bold text-sm text-white truncate">${escapeHtml(hdg.partita)}</span>
+                      </div>
+                      <div class="text-xs text-gray-400 mt-0.5">
+                        Copertura: <strong class="text-white">${escapeHtml(hdg.esitoCopertura)}</strong> @ <strong>${Number(hdg.quota).toFixed(2)}</strong> · Puntata: <strong>${formatEuro(hdg.stake)}</strong> → Vincita: <strong class="text-[#4ADE80]">${formatEuro(potWin)}</strong>
+                      </div>
+                      ${hdg.pronosticoOriginale ? `<div class="text-xs text-gray-500">Originale: ${escapeHtml(hdg.pronosticoOriginale)}</div>` : ''}
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <button type="button" onclick="setHedgeStatus('${hdg.id}', 'won')"
+                        class="px-2.5 py-1 rounded-lg text-xs font-bold border transition ${hdg.status === 'won' ? 'bg-[#22C55E] text-[#09150D] border-[#22C55E]' : 'bg-[#1C1517] text-gray-400 border-white/10'}">
+                        ✅ Presa
+                      </button>
+                      <button type="button" onclick="setHedgeStatus('${hdg.id}', 'lost')"
+                        class="px-2.5 py-1 rounded-lg text-xs font-bold border transition ${hdg.status === 'lost' ? 'bg-[#C8102E] btn-keep-white border-[#FF6B7D]' : 'bg-[#1C1517] text-gray-400 border-white/10'}">
+                        ❌ Persa
+                      </button>
+                      <button type="button" onclick="deleteHedgeFromBatch('${hdg.id}')" title="Elimina copertura"
+                        class="px-2 py-1 rounded-lg bg-red-500/15 text-red-400 text-xs font-bold">✕</button>
+                    </div>
+                  </div>
+
+                  <div class="flex items-center justify-between gap-2 flex-wrap pt-1 border-t border-white/5">
+                    <div class="flex items-center gap-2 flex-wrap">
+                      <input id="hedge-receipt-input-${hdg.id}" type="file" accept="image/*" class="hidden" onchange="handleHedgeReceiptUpload(event, '${hdg.id}')" />
+                      <button type="button" onclick="triggerHedgeReceiptUpload('${hdg.id}')"
+                        class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs">
+                        📸 Carica Cedolino Copertura (${hReceipts.length})
+                      </button>
+                      ${!hdg.cashCharged ? `
+                        <button type="button" onclick="chargeHedgeStakeToCash('${hdg.id}')"
+                          class="px-2.5 py-1.5 rounded-xl bg-[#C8102E]/25 hover:bg-[#C8102E]/35 text-[#FF8A98] font-bold text-xs">
+                          💳 Scala ${formatEuro(hdg.stake)} in Cassa
+                        </button>
+                      ` : `
+                        <span class="text-xs text-[#4ADE80] font-bold">✓ Costo scalato in Cassa</span>
+                      `}
+                    </div>
+                  </div>
+
+                  ${hReceipts.length > 0 ? `
+                    <div class="flex gap-2 flex-wrap pt-1">
+                      ${hReceipts.map(r => `<img src="${r.url || r.dataUrl}" alt="${escapeHtml(r.name)}" class="h-16 w-auto rounded-lg border border-white/10 object-cover" />`).join('')}
+                    </div>
+                  ` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `;
+
+      return `
+        <section class="rounded-3xl bg-[#1C1517] border border-[#C8102E]/40 p-4 space-y-3.5 shadow-lg">
+          <input id="hedge-screen-input" type="file" accept="image/*" class="hidden" onchange="handleHedgeScreenshotChange(event)" />
+
+          <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div>
+              <div class="text-xs font-bold uppercase tracking-wider text-[#FF6B7D]">Strategia su Sola Partita Rimanente</div>
+              <h2 class="font-black text-lg text-white">🛡️ Copertura AI (Solo Partita Rimanente)</h2>
+            </div>
+            <div class="flex items-center gap-1.5 flex-wrap">
+              <button type="button" onclick="prefillHedgeFromTicket('A')"
+                class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white">
+                Da Schedina A
+              </button>
+              <button type="button" onclick="prefillHedgeFromTicket('B')"
+                class="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white">
+                Da Schedina B
+              </button>
+              <button type="button" onclick="triggerHedgeScreenshotUpload()" ${state.loadingHedgeAI ? 'disabled' : ''}
+                class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#C8102E] to-[#9E0B22] hover:from-[#E01938] hover:to-[#B50D28] btn-keep-white font-extrabold text-xs">
+                ${state.loadingHedgeAI ? '⏳ Analisi AI...' : '📸 Carica Screen Provvisorio'}
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 p-3.5 rounded-2xl bg-[#171717] border border-white/5">
+            <div>
+              <label class="block text-xs font-semibold text-gray-400 mb-1">Partita rimanente da giocare</label>
+              <input type="text" placeholder="Es. Inter - Milan" value="${escapeHtml(state.hedgeDraft.partita)}"
+                oninput="updateHedgeDraftField('partita', this.value)"
+                class="w-full px-3 py-2 rounded-xl bg-[#121212] border border-white/15 text-white text-xs font-bold focus:outline-none focus:border-[#C8102E]" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-400 mb-1">Pronostico originale</label>
+              <input type="text" placeholder="Es. GOAL + OVER 2.5" value="${escapeHtml(state.hedgeDraft.pronosticoOriginale)}"
+                oninput="updateHedgeDraftField('pronosticoOriginale', this.value)"
+                class="w-full px-3 py-2 rounded-xl bg-[#121212] border border-white/15 text-white text-xs focus:outline-none focus:border-[#C8102E]" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-400 mb-1">Esito di copertura (opposto)</label>
+              <input type="text" placeholder="Es. NOGOAL + UNDER 2.5" value="${escapeHtml(state.hedgeDraft.esitoCopertura)}"
+                oninput="updateHedgeDraftField('esitoCopertura', this.value)"
+                class="w-full px-3 py-2 rounded-xl bg-[#121212] border border-white/15 text-[#4ADE80] text-xs font-bold focus:outline-none focus:border-[#C8102E]" />
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="block text-xs font-semibold text-gray-400 mb-1">Quota copertura</label>
+                <input type="number" step="0.01" min="1.01" placeholder="2.10" value="${escapeHtml(state.hedgeDraft.quotaCopertura)}"
+                  oninput="updateHedgeDraftField('quotaCopertura', this.value)"
+                  class="w-full px-3 py-2 rounded-xl bg-[#121212] border border-white/15 text-[#FF6B7D] text-xs font-black focus:outline-none focus:border-[#C8102E]" />
+              </div>
+              <div>
+                <label class="block text-xs font-semibold text-gray-400 mb-1">Vincita main (€)</label>
+                <input type="number" step="0.01" min="0" placeholder="85.00" value="${escapeHtml(state.hedgeDraft.vincitaMain)}"
+                  oninput="updateHedgeDraftField('vincitaMain', this.value)"
+                  class="w-full px-3 py-2 rounded-xl bg-[#121212] border border-white/15 text-white text-xs font-bold focus:outline-none focus:border-[#C8102E]" />
+              </div>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-2xl bg-[#121212] border border-white/10 space-y-2">
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-bold text-white">Puntata di copertura da giocare (€):</span>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${math.balancedStake > 0 ? `
+                  <button type="button" onclick="applySuggestedHedgeStake(${math.balancedStake})"
+                    class="px-2.5 py-1 rounded-lg bg-[#22C55E]/20 text-[#4ADE80] text-xs font-extrabold">
+                    Bilanciata: ${formatEuro(math.balancedStake)}
+                  </button>
+                ` : ''}
+                ${math.breakEvenStake > 0 ? `
+                  <button type="button" onclick="applySuggestedHedgeStake(${math.breakEvenStake})"
+                    class="px-2.5 py-1 rounded-lg bg-amber-400/20 text-amber-300 text-xs font-extrabold">
+                    Recupero spesa: ${formatEuro(math.breakEvenStake)}
+                  </button>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2 items-center">
+              <input type="number" step="0.50" min="0.50" placeholder="Importo copertura €" value="${escapeHtml(state.hedgeDraft.puntataCopertura)}"
+                oninput="updateHedgeDraftField('puntataCopertura', this.value)"
+                class="px-3 py-2 rounded-xl bg-[#1C1517] border border-[#C8102E]/40 text-white text-sm font-black focus:outline-none focus:border-[#C8102E]" />
+              <div class="px-3 py-2 rounded-xl bg-[#1C1517] text-xs">
+                <span class="text-gray-400">Netto se vince main:</span>
+                <strong class="${math.netIfMainWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'}">${math.netIfMainWins >= 0 ? '+' : ''}${formatEuro(math.netIfMainWins)}</strong>
+              </div>
+              <div class="px-3 py-2 rounded-xl bg-[#1C1517] text-xs">
+                <span class="text-gray-400">Netto se vince copertura:</span>
+                <strong class="${math.netIfHedgeWins >= 0 ? 'text-[#4ADE80]' : 'text-[#FF6B7D]'}">${math.netIfHedgeWins >= 0 ? '+' : ''}${formatEuro(math.netIfHedgeWins)}</strong>
+              </div>
+            </div>
+
+            ${state.hedgeDraft.notaStrategia ? `<div class="text-xs text-gray-400">${escapeHtml(state.hedgeDraft.notaStrategia)}</div>` : ''}
+
+            <button type="button" onclick="saveHedgeStrategyToBatch()"
+              class="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#C8102E] to-[#9E0B22] hover:from-[#E01938] hover:to-[#B50D28] btn-keep-white font-extrabold text-xs transition">
+              + Registra Copertura sulla Puntata
+            </button>
+          </div>
+
+          ${savedHedgesHtml}
+        </section>
+      `;
+    }
+
     function buildSingleTicketCheckReportHtml(report, ticketType) {
       if (!report || !isAdmin()) return '';
       const hasMismatches = Array.isArray(report.mismatches) && report.mismatches.length > 0;
@@ -4316,6 +4824,8 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
               ` : ''}
             </div>
           </section>
+
+          ${renderHedgeSectionHtml(currentBatch)}
         ` : ''}
 
         <div class="grid grid-cols-1 lg:grid-cols-2 gap-5 items-start">
