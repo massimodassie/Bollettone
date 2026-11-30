@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>BOLLETTONE v3.2 — Scommesse Rossonere</title>
+  <title>BOLLETTONE v3.3 — Scommesse Rossonere</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -192,7 +192,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="font-black tracking-tight text-xl leading-none text-white">BOLLETTONE</h1>
-            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.2</span>
+            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.3</span>
             <span id="sync-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/5 text-gray-400 border border-white/10 shrink-0">
               <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse-soft"></span>
               Sync...
@@ -1844,7 +1844,10 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         return;
       }
       const inp = document.getElementById('hedge-screen-input');
-      if (inp) inp.click();
+      if (inp) {
+        inp.value = '';
+        inp.click();
+      }
     };
 
     window.handleHedgeScreenshotChange = async function(e) {
@@ -2061,9 +2064,17 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
     };
 
     window.triggerHedgeReceiptUpload = function(hedgeId) {
-      if (!isAdmin()) return;
+      if (!isAdmin()) {
+        showToast("Solo l'Admin può caricare il cedolino di copertura.", "warning");
+        return;
+      }
       const inp = document.getElementById(`hedge-receipt-input-${hedgeId}`);
-      if (inp) inp.click();
+      if (!inp) {
+        showToast("Campo di caricamento non trovato. Ricarica la pagina.", "error");
+        return;
+      }
+      inp.value = '';
+      inp.click();
     };
 
     window.handleHedgeReceiptUpload = async function(e, hedgeId) {
@@ -2073,9 +2084,17 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       if (!file) return;
 
       const batch = getActiveSchedineBatch();
-      if (!batch || batch.isDraft) return;
+      if (!batch || batch.isDraft) {
+        showToast("Seleziona una puntata attiva in SCHEDINE.", "warning");
+        return;
+      }
       const hdg = (batch.hedges || []).find(h => h.id === hedgeId);
-      if (!hdg) return;
+      if (!hdg) {
+        showToast("Copertura non trovata.", "error");
+        return;
+      }
+
+      showToast("Caricamento cedolino copertura in corso...", "info");
 
       try {
         const compressedDataUrl = await compressReceiptImage(file, 900, 0.68);
@@ -2085,9 +2104,13 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         let downloadUrl = '';
         if (storage && state.user) {
           try {
-            const sRef = storageRef(storage, path);
-            await uploadString(sRef, compressedDataUrl, 'data_url');
-            downloadUrl = await getDownloadURL(sRef);
+            const storagePromise = (async () => {
+              const sRef = storageRef(storage, path);
+              await uploadString(sRef, compressedDataUrl, 'data_url');
+              return await getDownloadURL(sRef);
+            })();
+            const timeoutPromise = new Promise((_, reject) => setTimeout(() => reject(new Error("Timeout Storage")), 6000));
+            downloadUrl = await Promise.race([storagePromise, timeoutPromise]);
           } catch (_) {
             downloadUrl = '';
           }
@@ -2107,7 +2130,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         showToast("Cedolino di copertura caricato!", "success");
       } catch (err) {
         console.error("Errore caricamento cedolino copertura:", err);
-        showToast("Errore caricamento cedolino copertura.", "error");
+        showToast(`Errore caricamento cedolino copertura: ${err.message || ''}`, "error");
       }
     };
 
@@ -3332,7 +3355,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const calc = computeBatchTickets(batch);
       const cleanLabel = stripDemoText(batch.label);
       const lines = [];
-      lines.push(`⚽ *BOLLETTONE v3.2 — ${cleanLabel}*`);
+      lines.push(`⚽ *BOLLETTONE v3.3 — ${cleanLabel}*`);
       lines.push('');
       lines.push(`🎫 *SCHEDINA A (Secca 5,00 €)*`);
       lines.push(`Quota: *${calc.ticketA.quotaTot.toFixed(2)}*${calc.ticketA.applyBonus ? ' (+3% Bonus)' : ''} | Vincita: *${formatEuro(calc.ticketA.potentialWin)}*`);
@@ -3756,7 +3779,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         <div class="p-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <h3 class="font-bold text-base text-white">Impostazioni Bollettone</h3>
-            <p class="text-xs text-gray-400">Release v3.2 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
+            <p class="text-xs text-gray-400">Release v3.3 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
           </div>
           <button onclick="closeModal()" class="p-2 rounded-xl bg-white/5 text-gray-400 hover:text-white">✕</button>
         </div>
