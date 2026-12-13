@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>BOLLETTONE v3.3 — Scommesse Rossonere</title>
+  <title>BOLLETTONE v3.4 — Scommesse Rossonere</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -192,7 +192,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
             <h1 class="font-black tracking-tight text-xl leading-none text-white">BOLLETTONE</h1>
-            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.3</span>
+            <span class="px-2 py-0.5 rounded-md text-xs font-black bg-[#C8102E]/20 text-[#FF6B7D] border border-[#C8102E]/45 shrink-0">v3.4</span>
             <span id="sync-badge" class="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-white/5 text-gray-400 border border-white/10 shrink-0">
               <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse-soft"></span>
               Sync...
@@ -3355,7 +3355,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const calc = computeBatchTickets(batch);
       const cleanLabel = stripDemoText(batch.label);
       const lines = [];
-      lines.push(`⚽ *BOLLETTONE v3.3 — ${cleanLabel}*`);
+      lines.push(`⚽ *BOLLETTONE v3.4 — ${cleanLabel}*`);
       lines.push('');
       lines.push(`🎫 *SCHEDINA A (Secca 5,00 €)*`);
       lines.push(`Quota: *${calc.ticketA.quotaTot.toFixed(2)}*${calc.ticketA.applyBonus ? ' (+3% Bonus)' : ''} | Vincita: *${formatEuro(calc.ticketA.potentialWin)}*`);
@@ -3779,7 +3779,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         <div class="p-4 border-b border-white/10 flex items-center justify-between">
           <div>
             <h3 class="font-bold text-base text-white">Impostazioni Bollettone</h3>
-            <p class="text-xs text-gray-400">Release v3.3 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
+            <p class="text-xs text-gray-400">Release v3.4 Rossonera · Ruolo: <strong>${escapeHtml(state.authRole)}</strong></p>
           </div>
           <button onclick="closeModal()" class="p-2 rounded-xl bg-white/5 text-gray-400 hover:text-white">✕</button>
         </div>
@@ -5402,9 +5402,52 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       `;
     }
 
+    function getDeduplicatedResolvedPicks() {
+      const history = state.history || [];
+      const currentPicks = state.currentWeek.picks || [];
+      const batches = state.currentWeek.playedBatches || [];
+
+      const byPickKey = new Map();
+
+      const ingestPick = (pk) => {
+        if (!pk) return;
+        const status = pk.status;
+        if (status !== 'won' && status !== 'lost') return;
+
+        const uniqueKey = pk.id
+          ? String(pk.id)
+          : `${pk.playerId || ''}_${normalizeMatch(pk.partita)}_${normalizeMatch(pk.mercato)}`;
+
+        if (!byPickKey.has(uniqueKey)) {
+          byPickKey.set(uniqueKey, { ...pk });
+        } else {
+          const existing = byPickKey.get(uniqueKey);
+          if (existing.status !== 'won' && existing.status !== 'lost') {
+            byPickKey.set(uniqueKey, { ...existing, ...pk });
+          }
+        }
+      };
+
+      // Prima dallo storico chiuso
+      history.slice().reverse().forEach(h => {
+        (h.picksA || []).forEach(ingestPick);
+        (h.picksB || []).forEach(ingestPick);
+        (h.picks || []).forEach(ingestPick);
+      });
+
+      // Poi dalle puntate giocate non ancora chiuse del tutto
+      batches.forEach(b => {
+        (b.picks || []).forEach(ingestPick);
+      });
+
+      // Infine eventuali partite già risolte in bozza
+      currentPicks.forEach(ingestPick);
+
+      return Array.from(byPickKey.values());
+    }
+
     function renderStatisticheTab() {
       const history = state.history || [];
-      const currentPicks = getActiveSchedineBatch().picks || [];
       const txs = state.transactions || [];
 
       const totalEntries = history.length;
@@ -5420,15 +5463,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
       const netProfit = totalWon - totalStaked;
       const roi = totalStaked > 0 ? (netProfit / totalStaked) * 100 : 0;
 
-      const allResolved = [];
-      history.slice().reverse().forEach(h => {
-        (h.picks || []).forEach(pk => {
-          if (pk.status === 'won' || pk.status === 'lost') allResolved.push(pk);
-        });
-      });
-      currentPicks.forEach(pk => {
-        if (pk.status === 'won' || pk.status === 'lost') allResolved.push(pk);
-      });
+      const allResolved = getDeduplicatedResolvedPicks();
 
       const globalWonMatches = allResolved.filter(p => p.status === 'won').length;
       const globalHitRate = allResolved.length > 0 ? (globalWonMatches / allResolved.length) * 100 : 0;
@@ -5560,7 +5595,7 @@ Restituisci esclusivamente JSON valido conforme allo schema.`;
         <div class="rounded-3xl bg-[#1C1517] border border-white/10 p-4 space-y-3">
           <div class="flex items-center justify-between">
             <h2 class="text-xs font-bold text-gray-400 uppercase tracking-wider">Classifica Precisione Utenti</h2>
-            <span class="text-xs text-gray-500">Include esiti live</span>
+            <span class="text-xs text-gray-500">Deduplicate per partita</span>
           </div>
           ${leaderboardHtml}
         </div>
